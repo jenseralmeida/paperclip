@@ -22,7 +22,7 @@ import { cn, projectRouteRef } from "../lib/utils";
 import { useProjectOrder } from "../hooks/useProjectOrder";
 import { resourceMembershipState, useResourceMembershipMutation, useResourceMemberships } from "../hooks/useResourceMemberships";
 import { useProjectExternalObjectSummary } from "../hooks/useIssueExternalObjects";
-import { BudgetSidebarMarker } from "./BudgetSidebarMarker";
+import { ProjectPausedSidebarMarker } from "./ProjectPausedSidebarMarker";
 import { ExternalObjectStatusSummary } from "./ExternalObjectStatusSummary";
 import { ProjectTile } from "./ProjectTile";
 import { SidebarSection, type SidebarSectionRadioChoice } from "./SidebarSection";
@@ -145,7 +145,7 @@ function ProjectItem({
       <span className="flex-1 truncate">{project.name}</span>
       {project.visibility === "private" ? <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-label="Private project" /> : null}
       <ExternalObjectStatusSummary summary={externalObjectsSummary} compact />
-      {project.pauseReason === "budget" ? <BudgetSidebarMarker title="Project paused by budget" /> : null}
+      <ProjectPausedSidebarMarker pauseReason={project.pauseReason} />
     </NavLink>
   );
 
