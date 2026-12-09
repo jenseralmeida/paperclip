@@ -7,6 +7,7 @@ import {
   installCommand,
   installGitPayload,
   resolveGitHubRef,
+  resolveGitInstallOverrides,
   resolveGitInstallRequest,
   resolveGitInstallWorkspacePackages,
   resolveNpmInstallRequest,
@@ -115,6 +116,12 @@ describe("managed install commands", () => {
     expect(runCommand.mock.calls[0]?.[0]).toBe(process.execPath);
   });
 
+  const CLAUDE_PNPM_OVERRIDES = {
+    "@agentclientprotocol/codex-acp@1.6.2>@openai/codex": "0.160.0",
+    "@agentclientprotocol/claude-agent-acp@0.73.0>@anthropic-ai/claude-agent-sdk": "0.3.328",
+    rollup: ">=4.59.0",
+  };
+
   const createGitCheckoutRunCommand = (sha: string) =>
     vi.fn(async (file: string, args: string[], _options?: Parameters<CommandRunner>[2]) => {
       if (file === "curl" && !args.includes("--output")) return { stdout: JSON.stringify({ sha }), stderr: "" };
@@ -127,6 +134,7 @@ describe("managed install commands", () => {
           { dir: "server", name: "@paperclipai/server", packageJson: { name: "@paperclipai/server", version: "0.3.1", dependencies: { "@paperclipai/db": "workspace:*" } } },
         ];
         fs.mkdirSync(path.join(checkout, "cli"), { recursive: true });
+        fs.writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ pnpm: { overrides: CLAUDE_PNPM_OVERRIDES } }));
         fs.writeFileSync(path.join(checkout, "cli", "package.json"), JSON.stringify({ version: "0.3.1" }));
         fs.mkdirSync(path.join(checkout, "scripts"), { recursive: true });
         fs.writeFileSync(path.join(checkout, "scripts", "release-package-manifest.json"), JSON.stringify(packages.map(({ dir, name }) => ({ dir, name }))));
@@ -176,6 +184,36 @@ describe("managed install commands", () => {
     expect(runCommand.mock.calls.filter(([command, args]) => command === "npm" && args[0] === "pack")).toHaveLength(2);
     const installCall = runCommand.mock.calls.find(([command, args]) => command === "npm" && args[0] === "install");
     expect(installCall?.[1].filter((arg) => arg.endsWith(".tgz"))).toHaveLength(4);
+  });
+
+  it("derives the Claude SDK pin for the git payload from the checkout's pnpm overrides", () => {
+    const checkout = path.join(root, "checkout");
+    fs.mkdirSync(checkout, { recursive: true });
+    fs.writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ pnpm: { overrides: CLAUDE_PNPM_OVERRIDES } }));
+    expect(resolveGitInstallOverrides(checkout)).toEqual({
+      "@agentclientprotocol/claude-agent-acp@0.73.0": { "@anthropic-ai/claude-agent-sdk": "0.3.328" },
+    });
+    fs.writeFileSync(path.join(checkout, "package.json"), JSON.stringify({}));
+    expect(resolveGitInstallOverrides(checkout)).toEqual({});
+  });
+
+  it("stages the SDK pin in the payload manifest before npm resolves the tarballs", async () => {
+    const sha = "e".repeat(40);
+    const runCommand = createGitCheckoutRunCommand(sha);
+    const stagedManifests: Array<Record<string, unknown>> = [];
+    const delegate = runCommand.getMockImplementation()!;
+    runCommand.mockImplementation(async (file, args, options) => {
+      if (file === "npm" && args[0] === "install") {
+        stagedManifests.push(JSON.parse(fs.readFileSync(path.join(args[args.indexOf("--prefix") + 1], "package.json"), "utf8")));
+      }
+      return delegate(file, args, options);
+    });
+    await installGitPayload("paperclipai/paperclip", sha, runCommand, resolveInstallStorePaths());
+    expect(stagedManifests).toHaveLength(1);
+    expect(stagedManifests[0]).toMatchObject({
+      private: true,
+      overrides: { "@agentclientprotocol/claude-agent-acp@0.73.0": { "@anthropic-ai/claude-agent-sdk": "0.3.328" } },
+    });
   });
 
   it("builds git checkouts with NODE_ENV cleared so ambient production mode keeps devDependencies", async () => {

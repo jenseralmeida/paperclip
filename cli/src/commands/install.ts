@@ -244,6 +244,24 @@ function gitBuildEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return env;
 }
 
+const CLAUDE_BRIDGE_PACKAGE = "@agentclientprotocol/claude-agent-acp";
+const CLAUDE_RUNTIME_PACKAGE = "@anthropic-ai/claude-agent-sdk";
+
+// npm ignores the checkout's `pnpm.overrides`, so the Claude bridge that the payload
+// hoists to its top level (adapter-claude-local resolves it by ancestor bin) would keep
+// the SDK the bridge declares instead of the one the workspace qualified. Read the pin
+// from the checkout's root manifest so the payload and the workspace cannot drift.
+export function resolveGitInstallOverrides(checkoutPath: string): Record<string, Record<string, string>> {
+  const rootPackage = JSON.parse(fs.readFileSync(path.join(checkoutPath, "package.json"), "utf8")) as { pnpm?: { overrides?: Record<string, string> } };
+  const overrides: Record<string, Record<string, string>> = {};
+  for (const [selector, version] of Object.entries(rootPackage.pnpm?.overrides ?? {})) {
+    const [bridge, runtime] = selector.split(">");
+    if (runtime !== CLAUDE_RUNTIME_PACKAGE || !bridge?.startsWith(`${CLAUDE_BRIDGE_PACKAGE}@`)) continue;
+    overrides[bridge] = { [CLAUDE_RUNTIME_PACKAGE]: version };
+  }
+  return overrides;
+}
+
 export async function installGitPayload(repo: string, sha: string, runCommand: CommandRunner, paths = resolveInstallStorePaths()): Promise<{ payloadPath: string; reused: boolean; version: string }> {
   const identifier = sha.slice(0, 12);
   const payloadPath = payloadPathFor(paths, "git", identifier);
@@ -301,6 +319,8 @@ export async function installGitPayload(repo: string, sha: string, runCommand: C
     if (!cliTarball || workspaceTarballs.length !== workspacePackages.length) {
       throw new Error(`Git install packaging produced ${workspaceTarballs.length} workspace tarballs; expected ${workspacePackages.length}.`);
     }
+    fs.mkdirSync(stagedPayload, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(stagedPayload, "package.json"), `${JSON.stringify({ name: "paperclip-install-payload", private: true, overrides: resolveGitInstallOverrides(checkoutPath) }, null, 2)}\n`);
     await runCommand("npm", ["install", "--prefix", stagedPayload, path.join(stagingRoot, cliTarball), ...workspaceTarballs.map((entry) => path.join(stagingRoot, entry)), "--no-audit", "--no-fund"], { cwd: stagingRoot, maxBuffer: 32 * 1024 * 1024 });
     await smokePayload(stagedPayload, metadata.version, runCommand);
     fs.renameSync(stagedPayload, payloadPath);
