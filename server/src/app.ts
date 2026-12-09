@@ -81,7 +81,7 @@ import { httpLogger, errorHandler } from "./middleware/index.js";
 import { skillAccessRequestContext } from "./services/skill-access.js";
 import { actorMiddleware } from "./middleware/auth.js";
 import { boardMutationGuard } from "./middleware/board-mutation-guard.js";
-import { mentionReplyRunGuard } from "./middleware/mention-reply-run-guard.js";
+import { createMentionReplyRunLookup, mentionReplyRunGuard } from "./middleware/mention-reply-run-guard.js";
 import {
   privateHostnameGuard,
   resolvePrivateHostnameAllowSet,
@@ -779,8 +779,7 @@ export async function createApp(
   // Mount API routes
   const api = Router();
   const agentAvatars = agentAvatarRoutes();
-  const headlessHeartbeat = heartbeatService(db, { pluginWorkerManager: workerManager });
-  api.use(mentionReplyRunGuard(headlessHeartbeat));
+  api.use(mentionReplyRunGuard(createMentionReplyRunLookup(db)));
   api.use(agentAvatars.router);
   api.use(boardMutationGuard());
   api.use("/health", health);
@@ -788,6 +787,7 @@ export async function createApp(
   api.use("/cloud", cloudRoutes());
   api.use(cloudInferenceRoutes(db, cloudTrialInferenceController));
   api.use(onboardingTelemetryRoutes());
+  const headlessHeartbeat = heartbeatService(db, { pluginWorkerManager: workerManager });
   api.use(headlessIdentityRoutes(db, { deploymentMode: opts.deploymentMode }));
   api.use(headlessChannelsSchemasRoutes(db, {
     deploymentMode: opts.deploymentMode,

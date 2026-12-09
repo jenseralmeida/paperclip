@@ -145,6 +145,18 @@ describe("enrichPromotedWakeContext", () => {
   });
 });
 
+describe("mention wakes", () => {
+  it("never join a run with other work, and a run with other work may still absorb into a mention run", async () => {
+    const { wakeMustNotJoinActiveRun } = await import("./context.js");
+    const mention = { issueId: "issue-1", wakeReason: "issue_mentioned", wakeCommentId: "comment-1" };
+    const assigned = { issueId: "issue-1", wakeReason: "issue_assigned" };
+    expect(wakeMustNotJoinActiveRun(assigned, mention, false)).toBe(true);
+    expect(wakeMustNotJoinActiveRun({ issueId: "issue-1" }, mention, false)).toBe(true);
+    expect(wakeMustNotJoinActiveRun(mention, assigned, false)).toBe(false);
+    expect(wakeMustNotJoinActiveRun(mention, { ...mention, wakeCommentId: "comment-2" }, false)).toBe(false);
+  });
+});
+
 describe("context compaction wakes", () => {
   it("never merge with ordinary wakes, in either order", async () => {
     const { wakeMustNotJoinActiveRun } = await import("./context.js");

@@ -63,7 +63,6 @@ export function buildIssueMentionWakeups(input: {
           wakeCommentId: input.comment.id,
           wakeReason: ISSUE_MENTIONED_WAKE_REASON,
           source: "comment.mention",
-          mentionReplyOnly: true,
         },
       },
     });
