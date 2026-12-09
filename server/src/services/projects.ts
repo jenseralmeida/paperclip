@@ -4,6 +4,9 @@ import { withDefaultProjectStorage, type ProjectCreationEnvironment } from "./pr
 import { listProjectWorkspaceProviders, resolveProjectWorkspaceProvider } from "./project-workspace-provider.js";
 import { retireRemovedPluginWorkspaceDependents } from "./plugin-workspaces.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
+import { promoteDeferredWorkIntents } from "./work-intent-outbox.js";
+import { notifyDeferredExecutionEligibility } from "./deferred-execution-notifications.js";
+import { notifyRunDispatch } from "./run-dispatch-notifications.js";
 import { enqueueProjectSkillSource, detachProjectSkillSource } from "./project-skill-source-bindings.js";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
@@ -1043,20 +1046,29 @@ export function projectService(db: Db, options: { captureWorkspaceUpdates?: bool
       paused: boolean,
     ): Promise<{ project: ProjectWithGoals; changed: boolean } | null> => {
       const now = new Date();
-      const changed = await db
-        .update(projects)
-        .set(
-          paused
-            ? { pausedAt: now, pauseReason: "manual", updatedAt: now }
-            : { pausedAt: null, pauseReason: null, updatedAt: now },
-        )
-        .where(
-          and(
-            eq(projects.id, id),
-            paused ? isNull(projects.pausedAt) : and(isNotNull(projects.pausedAt), eq(projects.pauseReason, "manual")),
-          ),
-        )
-        .returning({ id: projects.id });
+      const changed = await db.transaction(async (tx) => {
+        const rows = await tx
+          .update(projects)
+          .set(
+            paused
+              ? { pausedAt: now, pauseReason: "manual", updatedAt: now }
+              : { pausedAt: null, pauseReason: null, updatedAt: now },
+          )
+          .where(
+            and(
+              eq(projects.id, id),
+              paused ? isNull(projects.pausedAt) : and(isNotNull(projects.pausedAt), eq(projects.pauseReason, "manual")),
+            ),
+          )
+          .returning({ id: projects.id, companyId: projects.companyId });
+        if (!paused && rows[0]) {
+          // A resumed project's tasks become eligible again without any task row changing.
+          await promoteDeferredWorkIntents(tx, { companyId: rows[0].companyId, trigger: "pause_lifted" });
+          await notifyRunDispatch(tx, { companyId: rows[0].companyId, everyTask: true });
+          await notifyDeferredExecutionEligibility(tx, { companyId: rows[0].companyId });
+        }
+        return rows;
+      });
       const project = await getProjectById(id);
       if (!project) return null;
       if (changed.length === 0) {

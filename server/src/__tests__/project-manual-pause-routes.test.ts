@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { activityLog, companies, companyMemberships, createDb, projects } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -9,6 +9,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { errorHandler } from "../middleware/index.js";
 import { projectRoutes } from "../routes/projects.js";
+import { DELIVERY_QUEUES, subscribeDeliveryWork } from "../services/delivery-work-notifications.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -141,6 +142,33 @@ describeEmbeddedPostgres("project manual pause routes", () => {
     expect((await request(app).post(`/api/projects/${projectId}/resume`)).status).toBe(200);
 
     expect(await activityActions()).toEqual(["project.paused", "project.resumed"]);
+  });
+
+  it("wakes the waiting work on resume and signals nothing for a pause or a repeated resume", async () => {
+    const { companyId, projectId } = await seed();
+    const app = createApp(db, boardActor(companyId));
+    const dispatch = vi.fn(), deferred = vi.fn(), stranded = vi.fn();
+    const unsubscribe = [
+      subscribeDeliveryWork(db, DELIVERY_QUEUES.queuedRunDispatch, dispatch),
+      subscribeDeliveryWork(db, DELIVERY_QUEUES.deferredExecutionReceipts, deferred),
+      subscribeDeliveryWork(db, DELIVERY_QUEUES.strandedAssignments, stranded),
+    ];
+    try {
+      expect((await request(app).post(`/api/projects/${projectId}/pause`)).status).toBe(200);
+      expect(dispatch).not.toHaveBeenCalled();
+
+      expect((await request(app).post(`/api/projects/${projectId}/resume`)).status).toBe(200);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(deferred).toHaveBeenCalledTimes(1);
+      expect(stranded).toHaveBeenCalledTimes(1);
+
+      expect((await request(app).post(`/api/projects/${projectId}/resume`)).status).toBe(200);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(deferred).toHaveBeenCalledTimes(1);
+      expect(stranded).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe.forEach((stop) => stop());
+    }
   });
 
   it("does not let a manual resume clear a budget pause", async () => {
