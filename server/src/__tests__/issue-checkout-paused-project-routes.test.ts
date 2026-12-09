@@ -41,7 +41,7 @@ const mockHeartbeatService = vi.hoisted(() => ({
 }));
 
 const mockProjectService = vi.hoisted(() => ({
-  getById: vi.fn(async () => null),
+  getById: vi.fn(async (): Promise<unknown> => null),
 }));
 const mockRunnerGoalService = vi.hoisted(() => ({
   projection: vi.fn(async () => null),
