@@ -222,6 +222,9 @@ function emptyQuery(): any {
 
 async function createAgentApp(agentId: string, runId: string) {
   const [{ errorHandler }, { issueRoutes }] = await loadAppModules();
+  const { mentionReplyRunGuard } = await vi.importActual<typeof import("../middleware/mention-reply-run-guard.js")>(
+    "../middleware/mention-reply-run-guard.js",
+  );
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -234,6 +237,7 @@ async function createAgentApp(agentId: string, runId: string) {
     };
     next();
   });
+  app.use("/api", mentionReplyRunGuard(mockHeartbeatService as any));
   app.use("/api", issueRoutes({
     transaction: async (callback: (tx: Record<string, never>) => Promise<unknown>) => callback(emptyQuery()),
     select: () => emptyQuery(),

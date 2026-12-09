@@ -347,8 +347,6 @@ import {
 } from "./authz.js";
 import {
   buildIssueMentionWakeups,
-  isMentionReplyContext,
-  mentionReplyRunRestriction,
 } from "../services/issue-mention-wake.js";
 import {
   assertNoAgentHostWorkspaceCommandMutation,
@@ -3828,29 +3826,6 @@ export function issueRoutes(
       sourceRun.agentId === assigneeAgentId
     );
   };
-  router.use(async (req, res, next) => {
-    try {
-      if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
-      if (req.actor.type !== "agent" || !req.actor.runId || !req.actor.agentId) return next();
-      const run = await heartbeat.getRun(req.actor.runId);
-      if (
-        !run ||
-        run.agentId !== req.actor.agentId ||
-        !isMentionReplyContext(run.contextSnapshot)
-      ) {
-        return next();
-      }
-      const refusal = mentionReplyRunRestriction({
-        method: req.method,
-        path: req.path,
-        body: req.body,
-      });
-      if (!refusal) return next();
-      res.status(403).json({ error: refusal, code: "mention_reply_run_restricted" });
-    } catch (err) {
-      next(err);
-    }
-  });
   const enqueueStalledReviewDecisionWakeup =
     opts.stalledReviewDecisionEnqueueWakeup ?? heartbeat.wakeup;
   const enqueueRecoveryActionWakeup =
