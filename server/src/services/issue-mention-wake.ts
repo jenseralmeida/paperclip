@@ -1,3 +1,7 @@
+import { and, eq, isNull, sql } from "drizzle-orm";
+import type { Db } from "@paperclipai/db";
+import { issueComments } from "@paperclipai/db";
+
 export const ISSUE_MENTIONED_WAKE_REASON = "issue_mentioned";
 
 export type IssueMentionWakeup = {
@@ -73,6 +77,35 @@ export function buildIssueMentionWakeups(input: {
 export function isMentionReplyContext(contextSnapshot: unknown): boolean {
   if (!contextSnapshot || typeof contextSnapshot !== "object") return false;
   return (contextSnapshot as Record<string, unknown>).wakeReason === ISSUE_MENTIONED_WAKE_REASON;
+}
+
+/**
+ * A mention reply wake is trusted only while its comment still exists and was
+ * written by a person. The wake reason string alone never qualifies, so an
+ * agent cannot reach a task it does not own by forging the reason.
+ */
+export async function isVerifiedMentionReplyWake(
+  dbOrTx: Pick<Db, "select">,
+  input: { companyId: string; issueId: string; contextSnapshot: unknown; commentId: string | null },
+): Promise<boolean> {
+  if (!input.commentId || !isMentionReplyContext(input.contextSnapshot)) return false;
+  const [comment] = await dbOrTx
+    .select({ id: issueComments.id })
+    .from(issueComments)
+    .where(
+      and(
+        eq(issueComments.companyId, input.companyId),
+        eq(issueComments.issueId, input.issueId),
+        eq(issueComments.id, input.commentId),
+        isNull(issueComments.deletedAt),
+        isNull(issueComments.authorAgentId),
+        isNull(issueComments.derivedAuthorAgentId),
+        isNull(issueComments.createdByRunId),
+        sql`${issueComments.authorUserId} IS NOT NULL AND COALESCE(${issueComments.authorType}, 'user') = 'user'`,
+      ),
+    )
+    .limit(1);
+  return Boolean(comment);
 }
 
 const MENTION_REPLY_COMMENT_ONLY_PATCH_KEYS = new Set([
