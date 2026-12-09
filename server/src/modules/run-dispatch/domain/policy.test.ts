@@ -466,6 +466,17 @@ describe("decideQueuedRunStaleness", () => {
     expect(decideQueuedRunStaleness(facts, NOW)).toEqual({ stale: false });
   });
 
+  it("lets a verified mention reply run on a task another owner holds, and rejects an unverified one", () => {
+    const facts: QueuedRunFacts = {
+      ...baseStalenessFacts(),
+      issueAssigneeAgentId: "agent-2",
+      wakeCommentIdPresent: true,
+      wakeReason: "issue_mentioned",
+    };
+    expect(decideQueuedRunStaleness({ ...facts, isMentionReplyWake: true }, NOW)).toEqual({ stale: false });
+    expect(decideQueuedRunStaleness(facts, NOW)).toMatchObject({ stale: true, errorCode: "issue_assignee_changed" });
+  });
+
   it("allows a comment wake to bypass the ownership, terminal-status, and review-participant checks", () => {
     const facts: QueuedRunFacts = {
       ...baseStalenessFacts(),
