@@ -37,6 +37,7 @@ import type { StorageService } from "../../storage/types.js";
 import { readProcessStartedAt } from "../hot-restart.js";
 import { issueService } from "../issues.js";
 import { isLowTrustQuarantined } from "../source-trust.js";
+import { isMentionReplyContext } from "../issue-mention-wake.js";
 import { getNativeReviewAssignment, readNativeReviewAssignmentContext } from "./native-review-participant.js";
 
 export type RemoteWorkspaceFileReader = (input: Pick<NativeRunnerFileHandoffInput, "contentRef" | "byteSize" | "sha256">) => Promise<Buffer>;
@@ -843,6 +844,7 @@ export async function resolveNativeRunnerWakeAttachmentSelections(input: {
       contextSnapshot: heartbeatRuns.contextSnapshot,
       agentStatus: agents.status,
       assigneeAgentId: issues.assigneeAgentId,
+      executionRunId: issues.executionRunId,
       issueSourceTrust: issues.sourceTrust,
     })
     .from(heartbeatRuns)
@@ -870,7 +872,6 @@ export async function resolveNativeRunnerWakeAttachmentSelections(input: {
         inArray(heartbeatRuns.status, input.requireRunning ? ["running"] : ["queued", "running"]),
         eq(issues.id, input.binding.issueId),
         eq(issues.companyId, input.binding.companyId),
-        eq(issues.executionRunId, input.binding.runId),
         eq(agents.id, input.binding.agentId),
         eq(agents.companyId, input.binding.companyId),
       ),
@@ -882,6 +883,12 @@ export async function resolveNativeRunnerWakeAttachmentSelections(input: {
       run.agentStatus,
     )
   ) {
+    throw new Error("paperclip_runner_attachment_staging_not_authorized");
+  }
+  // A person's @-mention wakes a non-assignee agent for a reply only. That run
+  // never holds the task's execution lock and is shown no task files.
+  if (isMentionReplyContext(run.contextSnapshot)) return [];
+  if (run.executionRunId !== input.binding.runId) {
     throw new Error("paperclip_runner_attachment_staging_not_authorized");
   }
   const reviewContext = readNativeReviewAssignmentContext(run.contextSnapshot);

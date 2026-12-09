@@ -177,6 +177,7 @@ const ISSUE_RESPONSIBLE_USER_WAKE_REASONS = new Set([
   "issue_checked_out",
   "issue_commented",
   "issue_comment_mentioned",
+  "issue_mentioned",
   "issue_reopened_via_comment",
   "issue_blockers_resolved",
   "issue_children_completed",

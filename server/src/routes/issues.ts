@@ -346,6 +346,11 @@ import {
   issueNotFoundBody,
 } from "./authz.js";
 import {
+  buildIssueMentionWakeups,
+  isMentionReplyContext,
+  mentionReplyRunRestriction,
+} from "../services/issue-mention-wake.js";
+import {
   assertNoAgentHostWorkspaceCommandMutation,
   collectIssueWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
@@ -1504,6 +1509,7 @@ const ISSUE_WAKE_DIAGNOSTIC_KNOWN_REASONS = new Set([
   "issue_blocker_stalled",
   "issue_commented",
   "issue_comment_mentioned",
+  "issue_mentioned",
   "issue_dependencies_blocked",
   "issue_tree_hold_active",
   "missing_issue_comment",
@@ -3822,6 +3828,29 @@ export function issueRoutes(
       sourceRun.agentId === assigneeAgentId
     );
   };
+  router.use(async (req, res, next) => {
+    try {
+      if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
+      if (req.actor.type !== "agent" || !req.actor.runId || !req.actor.agentId) return next();
+      const run = await heartbeat.getRun(req.actor.runId);
+      if (
+        !run ||
+        run.agentId !== req.actor.agentId ||
+        !isMentionReplyContext(run.contextSnapshot)
+      ) {
+        return next();
+      }
+      const refusal = mentionReplyRunRestriction({
+        method: req.method,
+        path: req.path,
+        body: req.body,
+      });
+      if (!refusal) return next();
+      res.status(403).json({ error: refusal, code: "mention_reply_run_restricted" });
+    } catch (err) {
+      next(err);
+    }
+  });
   const enqueueStalledReviewDecisionWakeup =
     opts.stalledReviewDecisionEnqueueWakeup ?? heartbeat.wakeup;
   const enqueueRecoveryActionWakeup =
@@ -17867,6 +17896,29 @@ export function issueRoutes(
           }
         }
 
+        if (commentBody && comment && actor.actorType === "user") {
+          try {
+            const mentionedAgentIds = await svc.findMentionedAgents(
+              issue.companyId,
+              comment.body,
+            );
+            for (const mention of buildIssueMentionWakeups({
+              actor,
+              issueId: issue.id,
+              comment,
+              assigneeAgentId: issue.assigneeAgentId,
+              mentionedAgentIds,
+            })) {
+              addWakeup(mention.agentId, mention.wakeup);
+            }
+          } catch (err) {
+            logger.warn(
+              { err, issueId: issue.id, commentId: comment.id },
+              "failed to resolve mentioned agents for comment wake",
+            );
+          }
+        }
+
         const becameDone =
           existing.status !== "done" && issue.status === "done";
         if (becameDone) {
@@ -21407,6 +21459,29 @@ export function issueRoutes(
                   : {}),
               },
             });
+          }
+        }
+
+        if (actor.actorType === "user") {
+          try {
+            const mentionedAgentIds = await svc.findMentionedAgents(
+              currentIssue.companyId,
+              comment.body,
+            );
+            for (const mention of buildIssueMentionWakeups({
+              actor,
+              issueId: currentIssue.id,
+              comment,
+              assigneeAgentId: assigneeId,
+              mentionedAgentIds,
+            })) {
+              addWakeup(mention.agentId, mention.wakeup);
+            }
+          } catch (err) {
+            logger.warn(
+              { err, issueId: currentIssue.id, commentId: comment.id },
+              "failed to resolve mentioned agents for comment wake",
+            );
           }
         }
 

@@ -84,7 +84,7 @@ function requiresWakeOriginCheck(wake: Wake): boolean {
   const reason = string(context.wakeReason) ?? wake.reason;
   const operation = record(payload[ORIGIN_KEY]).operation;
   if (operation === "assign" || operation === "comment") return true;
-  if (["issue_commented", "issue_reopened_via_comment", "issue_comment_mentioned"].includes(reason ?? "")) return false;
+  if (["issue_commented", "issue_reopened_via_comment", "issue_comment_mentioned", "issue_mentioned"].includes(reason ?? "")) return false;
   if (reason && reason !== "issue_execution_same_name") return true;
   return commentIds(payload).length === 0 && commentIds(context).length === 0;
 }
@@ -92,7 +92,7 @@ function requiresWakeOriginCheck(wake: Wake): boolean {
 async function recheckAssignmentWakes(db: Executor, run: Run, wakes: Wake[], issueId: string | null, hasComments: boolean, lock: boolean) {
   const reason = string(record(run.contextSnapshot).wakeReason);
   const runHasIndependentOrigin = Boolean(run.retryOfRunId || reason &&
-    !["issue_commented", "issue_reopened_via_comment", "issue_comment_mentioned", "issue_execution_same_name"].includes(reason));
+    !["issue_commented", "issue_reopened_via_comment", "issue_comment_mentioned", "issue_mentioned", "issue_execution_same_name"].includes(reason));
   const candidates: Array<Wake | undefined> = wakes.length
     ? wakes.filter(requiresWakeOriginCheck) : hasComments && !runHasIndependentOrigin ? [] : [undefined];
   let denial: unknown;

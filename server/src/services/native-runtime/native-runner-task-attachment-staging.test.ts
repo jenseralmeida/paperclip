@@ -285,6 +285,59 @@ describe("native task-description attachment staging", () => {
     }
   });
 
+  describe("a run for an agent that does not own the task", () => {
+    const otherAgentId = "10000000-0000-4000-8000-000000000205";
+    const mentionRunId = "10000000-0000-4000-8000-000000000206";
+    const plainRunId = "10000000-0000-4000-8000-000000000207";
+
+    beforeAll(async () => {
+      await db.insert(agents).values({
+        id: otherAgentId,
+        companyId,
+        name: "Mentioned native agent",
+        adapterType: "paperclip_runner",
+        adapterConfig: { provider: "acpx" },
+        runtimeConfig: {},
+        status: "active",
+      });
+      for (const [id, wakeReason] of [[mentionRunId, "issue_mentioned"], [plainRunId, "issue_commented"]] as const) {
+        await db.insert(heartbeatRuns).values({
+          id,
+          companyId,
+          agentId: otherAgentId,
+          status: "running",
+          runtimeMode: "native",
+          nativeIssueId: issueId,
+          invocationSource: "automation",
+          triggerDetail: "system",
+          contextSnapshot: {
+            wakeReason,
+            paperclipWake: { comments: [{ id: commentId, attachments: [{ id: commentAttachmentId }] }] },
+          },
+        });
+      }
+    });
+
+    const stageFor = (id: string) => stageNativeRunnerWakeAttachments({
+      db,
+      storage,
+      binding: { companyId, agentId: otherAgentId, issueId, runId: id, workspaceRoot, executionTargetKind: "local" },
+    });
+
+    it("starts a person's mention reply without an attachment staging failure and stages no files", async () => {
+      const staged = await stageFor(mentionRunId);
+      try {
+        expect(staged.attachments).toEqual([]);
+      } finally {
+        await staged.cleanup();
+      }
+    });
+
+    it("still refuses a non-assignee run that is not a mention reply", async () => {
+      await expect(stageFor(plainRunId)).rejects.toThrow("paperclip_runner_attachment_staging_not_authorized");
+    });
+  });
+
   it("serves a description file to the Runner only through a wake grant without a comment", async () => {
     await setWakeComments([]);
     const env = { PAPERCLIP_AGENT_JWT_SECRET: randomUUID() };

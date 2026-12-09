@@ -234,6 +234,15 @@ describe("heartbeat task markdown rendering", () => {
     }
   });
 
+  it("frames a mention reply as a reply to the comment, not the addressee's assignment", () => {
+    const mention = buildPaperclipTaskMarkdown({ issue, nativeRunner: false, mentionReply: true })!;
+    expect(mention).toContain("Mention reply directive:");
+    expect(mention).toContain("This task belongs to another agent.");
+    const ordinary = buildPaperclipTaskMarkdown({ issue, nativeRunner: false })!;
+    expect(ordinary).not.toContain("Mention reply directive:");
+    expect(ordinary).not.toContain("This task belongs to another agent.");
+  });
+
   it("points a standing chat at the responsibility tools, or says the feature is off", () => {
     const chat = { id: "chat", identifier: "RUN-1", title: "Chat", conversationAgentId: "ceo" };
     const enabled = buildPaperclipTaskMarkdown({ issue: chat, nativeRunner: true, responsibilitiesEnabled: true })!;

@@ -219,6 +219,7 @@ function toDeferredWakeCandidate(row: typeof agentWakeupRequests.$inferSelect): 
     queuedReason === "issue_commented" ||
     queuedReason === "issue_reopened_via_comment" ||
     queuedReason === "issue_comment_mentioned" ||
+    queuedReason === "issue_mentioned" ||
     // An inbound chat message wake carries only its saved messages. When a
     // completed run already received them, nothing is left to start, and a
     // reviewed chat run with no message cannot be attested.

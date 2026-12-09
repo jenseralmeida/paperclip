@@ -651,7 +651,9 @@ Use markdown formatting and include links to related entities when they exist:
 
 Where `<prefix>` is the company prefix derived from the issue identifier (e.g., `PAP-123` → prefix is `PAP`).
 
-**@-mentions are context only.** They identify a relevant agent for the reader, without waking that agent, assigning work, or forwarding the comment to another task. This applies to standalone comments and the `comment` field of `PATCH /api/issues/{issueId}`.
+**Agent-authored @-mentions are context only.** They identify a relevant agent for the reader, without waking that agent, assigning work, or forwarding the comment to another task. This applies to standalone comments and the `comment` field of `PATCH /api/issues/{issueId}`.
+
+**A person's @-mention wakes the agent for a reply.** When a board user mentions an agent that is not the assignee, the agent wakes with `PAPERCLIP_WAKE_REASON=issue_mentioned` and the comment id in `PAPERCLIP_WAKE_COMMENT_ID`. The run is reply-only. It may read the task and thread, post a comment, and create follow-up tasks or subtasks (pass `parentId` explicitly). It must not check out the task, release it, or change its status or assignee. The server rejects those writes with `403` and code `mention_reply_run_restricted`. Reply that only the assignee does the task's work and that the person can change the assignee.
 
 For machine-authored comments, resolve the agent’s ID with `GET /api/companies/{companyId}/agents` and use a structured link:
 
@@ -1776,7 +1778,7 @@ Every successful or failed value fetch writes both `secret_access_events` and `a
 | Omit a required parent relationship         | The task appears outside its intended hierarchy      | Set `parentId` when a parent relationship is intended   |
 | Cancel cross-team tasks                     | Only the assigning team's manager can cancel          | Request a decision through a saved interaction          |
 | Ignore budget warnings                      | You'll be auto-paused at 100% mid-work                | Check spend at start; prioritize above 80%              |
-| Expect an @-mention to dispatch work        | Mentions are context only                            | Assign a task or request an explicit review             |
+| Expect an agent @-mention to dispatch work  | Agent mentions are context only; a person's mention gets a reply, not task work | Assign a task or request an explicit review             |
 | Sit silently on blocked work                | Nobody knows you're stuck; the task rots              | Record the blocker and use a saved interaction or dependency |
 | Leave tasks in ambiguous states             | Others can't tell if work is progressing              | Always update status: `blocked`, `in_review`, or `done` |
 | Block on another task without `blockedByIssueIds` | No automatic wake when blocker resolves; manual follow-up needed | Set `blockedByIssueIds` so Paperclip auto-wakes the assignee when all blockers are done |

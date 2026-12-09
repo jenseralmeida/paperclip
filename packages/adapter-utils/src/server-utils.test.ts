@@ -1224,6 +1224,17 @@ describe("renderPaperclipWakePrompt", () => {
     }
   });
 
+  it.each([false, true])("tells a mention-reply wake to reply only (resume=%s)", resumedSession => {
+    const payload = { reason: "issue_mentioned", issue: { id: "issue-1", status: "in_progress" },
+      comments: [], commentWindow: { requestedCount: 0, includedCount: 0, missingCount: 0 },
+      fallbackFetchNeeded: false };
+    const mention = renderPaperclipWakePrompt(payload, { resumedSession });
+    expect(mention).toContain("## You were mentioned");
+    expect(mention).toContain("Do not check out the issue");
+    const assigned = renderPaperclipWakePrompt({ ...payload, reason: "issue_assigned" }, { resumedSession });
+    expect(assigned).not.toContain("## You were mentioned");
+  });
+
   it("leaves conversation disposition and accepted-plan handoff to the injected chat policy", () => {
     const payload = {
       reason: "issue_commented",

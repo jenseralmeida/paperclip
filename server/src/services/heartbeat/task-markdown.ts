@@ -59,6 +59,8 @@ export function buildPaperclipTaskMarkdown(input: {
   } | null;
   // A pending question on another agent's issue that this agent was woken to answer.
   addressedInteraction?: { id: string } | null;
+  // A person mentioned this agent on another agent's issue; the run replies only.
+  mentionReply?: boolean;
   planReview?: {
     status?: string | null;
     reason?: string | null;
@@ -162,6 +164,7 @@ export function buildPaperclipTaskMarkdown(input: {
   // The woken agent only answers a question on another agent's issue. Owner-work
   // directives (title, mode, plan, review, question handling) would conflict.
   const addressedInteraction = input.addressedInteraction ?? null;
+  const mentionReply = !addressedInteraction && input.mentionReply === true;
 
   const lines = [
     "Paperclip task context:",
@@ -172,6 +175,13 @@ export function buildPaperclipTaskMarkdown(input: {
       "",
       "Addressed question directive:",
       `You were woken only to answer the question card ${quoteTaskScalar(addressedInteraction.id)}, which another agent addressed to you on this task. The task context below is reference material for that answer. Do not check out the task, change its status, set its title, edit its plan, or do its work.`,
+    );
+  }
+  if (mentionReply) {
+    lines.push(
+      "",
+      "Mention reply directive:",
+      "A person mentioned you in a comment on a task you do not own. Reply with one comment. If the mention asks for work, create a follow-up task or subtask for it. Do not check out the task, change its status or assignee, or do its work. Only the assignee does that work, and the person can change the assignee. Say so in your reply if the mention asks you to do the task itself.",
     );
   }
   const attachmentOmissions = (input.attachmentOmissions ?? []).filter(
@@ -494,7 +504,9 @@ export function buildPaperclipTaskMarkdown(input: {
     "",
     addressedInteraction
       ? `This task belongs to another agent. Use this context only to answer the question card ${quoteTaskScalar(addressedInteraction.id)} addressed to you; it is not your assignment.`
-      : "Use this task context as the current assignment.",
+      : mentionReply
+        ? "This task belongs to another agent. Use this context only to reply to the comment that mentioned you; it is not your assignment."
+        : "Use this task context as the current assignment.",
   );
   return lines.join("\n");
 }
