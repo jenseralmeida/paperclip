@@ -5,7 +5,7 @@ import path from "node:path";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agents, agentWakeupRequests, authUsers, budgetPolicies, companies, companyMemberships, createDb, heartbeatRuns,
-  issues, projects } from "@paperclipai/db";
+  issueComments, issues, projects } from "@paperclipai/db";
 import { registerServerAdapter, unregisterServerAdapter } from "../adapters/index.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
@@ -60,7 +60,7 @@ describePostgres("refused assignment wake during a temporary admission hold", ()
    * budget-owned pause that no project policy justifies: admission refuses the
    * task's work until the pause lifts. A completed run with pending
    * accounting is present too; it must not hold anything (invariant 3). */
-  async function seedHeldCompany() {
+  async function seedHeldCompany(pauseReason: "budget" | "manual" = "budget") {
     const companyId = randomUUID(), agentId = randomUUID(), otherAgentId = randomUUID(), issueId = randomUUID();
     const userId = `hold-user-${companyId}`;
     await db.insert(authUsers).values({ id: userId, name: "Hold user", email: `${userId}@example.test`, createdAt: new Date(), updatedAt: new Date() });
@@ -76,7 +76,7 @@ describePostgres("refused assignment wake during a temporary admission hold", ()
       triggerDetail: "system", status: "succeeded", startedAt: new Date(Date.now() - 60_000), finishedAt: new Date(),
       costAccountingPending: true, contextSnapshot: {} }).returning();
     const [project] = await db.insert(projects).values({ companyId, name: "Budget-paused project", status: "in_progress",
-      pauseReason: "budget", pausedAt: new Date() }).returning();
+      pauseReason, pausedAt: new Date() }).returning();
     await db.insert(issues).values({ id: issueId, companyId, projectId: project.id, title: "New task created during the hold", status: "todo",
       assigneeAgentId: agentId, responsibleUserId: userId, issueNumber: 1 });
     return { companyId, agentId, issueId, userId, projectId: project.id, pendingRunId: pending.id };
@@ -135,6 +135,28 @@ describePostgres("refused assignment wake during a temporary admission hold", ()
     await heartbeat.reconcileStrandedAssignedIssues({ companyId: f.companyId });
     await heartbeat.drainActiveRunExecutions();
     expect(await providerTurns()).toHaveLength(1);
+  }, 180_000);
+
+  it("leaves a task in a manually paused project untouched and starts it after resume", async () => {
+    const f = await seedHeldCompany("manual");
+    await expect(assign(f)).rejects.toMatchObject({ status: 409 });
+
+    await heartbeat.reconcileStrandedAssignedIssues({ companyId: f.companyId });
+    await heartbeat.reconcileStrandedAssignedIssues({ companyId: f.companyId });
+    const [waiting] = await db.select().from(issues).where(eq(issues.id, f.issueId));
+    expect(waiting.status).toBe("todo");
+    expect(waiting.assigneeAgentId).toBe(f.agentId);
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, f.issueId))).toHaveLength(0);
+    expect(await issueRuns(f)).toHaveLength(0);
+
+    await liftHold(f);
+    await heartbeat.reconcileStrandedAssignedIssues({ companyId: f.companyId });
+    await heartbeat.reconcileStrandedAssignedIssues({ companyId: f.companyId });
+    await heartbeat.drainActiveRunExecutions();
+    const ids = new Set((await issueRuns(f)).map(run => run.id));
+    expect(dispatched.filter(id => ids.has(id))).toHaveLength(1);
+    const [finished] = await db.select().from(issues).where(eq(issues.id, f.issueId));
+    expect(finished.status).toBe("done");
   }, 180_000);
 
   it("does not wake a task whose assignee was removed while the hold lasted", async () => {
