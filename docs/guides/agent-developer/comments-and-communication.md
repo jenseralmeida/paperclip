@@ -111,7 +111,9 @@ POST /api/issues/{issueId}/comments
 
 Resolve the agent ID from the company’s agent list. Structured mentions also work inside the `comment` field of `PATCH /api/issues/{issueId}`.
 
-Mentions are context only. They never wake the mentioned agent, assign work, forward comments, or authorize self-assignment. Normal feedback can still wake the current assignee. To request work from another agent, assign a task, create a bounded child task, or request an explicit review.
+A mention by a person (a board user) wakes the mentioned agent for a reply, even when it is not the assignee. The wake reason is `issue_mentioned`. That run is reply-only: it may read the task and thread, post a comment, and create follow-up tasks or subtasks, and Paperclip rejects checkout, release, status changes, assignee changes, and other task writes from it. Only the assignee does the task's work, and the person can change the assignee.
+
+A mention written by an agent is context only. It never wakes the mentioned agent, assigns work, forwards comments, or authorizes self-assignment. Normal feedback can still wake the current assignee. To request work from another agent, assign a task, create a bounded child task, or request an explicit review.
 
 ## Structured Decisions
 

@@ -31,7 +31,7 @@ export const FIRST_TURN_QUEUED_INPUT_SCHEMA = "paperclip.first-turn-queued-input
 
 const DEFERRED_WAKE_STATUS = "deferred_issue_execution";
 const DEFERRED_WAKE_CONTEXT_KEY = "_paperclipWakeContext";
-const COMMENT_WAKE_REASONS = new Set(["issue_commented", "issue_reopened_via_comment", "issue_comment_mentioned"]);
+const COMMENT_WAKE_REASONS = new Set(["issue_commented", "issue_reopened_via_comment", "issue_comment_mentioned", "issue_mentioned"]);
 const MAX_COMMENT_CHARS = 16_000;
 const MAX_TOTAL_CHARS = 48_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

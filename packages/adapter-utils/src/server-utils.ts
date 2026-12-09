@@ -2524,6 +2524,19 @@ function renderPaperclipWakePromptBody(
         ]
       : []),
   ];
+  const mentionReply = !externalChatContract && normalized.reason === "issue_mentioned";
+  const mentionReplyLines = mentionReply
+    ? [
+        "## You were mentioned",
+        "",
+        "A person mentioned you in a comment on this issue. You are not the assignee, and this issue is not your assignment.",
+        "Reply to the mention with one comment. If the mention asks for work, create a follow-up task or subtask for it instead of doing it here.",
+        "Do not check out the issue, change its status or assignee, or do the task's own work. Only the assignee does that work, and the person can change the assignee.",
+        "Say so in your reply when the mention asks you to do the task itself. The server rejects checkout, release, status, and assignee changes from this run.",
+        "End the run after you reply.",
+        "",
+      ]
+    : [];
   const externalInteractionContinuationLines =
     !externalChatQuestionResponseTurn &&
     normalized.externalInteractionContinuation &&
@@ -2545,7 +2558,9 @@ function renderPaperclipWakePromptBody(
         "",
         "You are resuming an existing Paperclip session.",
         "This heartbeat is scoped to the issue below. Do not switch to another issue until you have handled this wake.",
-        "Focus on the new wake delta below and continue the current task without restating the full heartbeat boilerplate.",
+        mentionReply
+          ? "Focus on the comment that mentioned you below. This issue is not your assignment."
+          : "Focus on the new wake delta below and continue the current task without restating the full heartbeat boilerplate.",
         ...(externalChatContract
           ? ["Use the supplied task and wake context before considering tools."]
           : [
@@ -2553,13 +2568,16 @@ function renderPaperclipWakePromptBody(
             ]),
         "",
         ...externalInteractionContinuationLines,
+        ...mentionReplyLines,
         ...wakeContractLines,
         ...wakeSummaryLines,
       ]
     : [
         "## Paperclip Wake Payload",
         "",
-        "Use this wake to continue the task, applying new user direction and preserving its approval gates.",
+        mentionReply
+          ? "Use this wake only to reply to the comment that mentioned you below. This issue is not your assignment."
+          : "Use this wake to continue the task, applying new user direction and preserving its approval gates.",
         "This heartbeat is scoped to the issue below. Do not switch to another issue until you have handled this wake.",
         ...(hasWakeCommentBatch
           ? externalChatContract
@@ -2568,7 +2586,9 @@ function renderPaperclipWakePromptBody(
                   ? "Read the complete bound comment batch before answering it in order; do not omit any request or preface the answer with an acknowledgment or a description of your next action."
                   : "Answer the pending comments directly, in order. You may combine the reply, but do not omit any request or preface the answer with an acknowledgment or a description of your next action.",
               ]
-            : [
+            : mentionReply
+              ? []
+              : [
                 "Before generic repo exploration or boilerplate heartbeat updates, acknowledge the latest comment and explain how it changes your next action.",
               ]
           : []),
@@ -2583,6 +2603,7 @@ function renderPaperclipWakePromptBody(
           : []),
         "",
         ...externalInteractionContinuationLines,
+        ...mentionReplyLines,
         ...wakeContractLines,
         ...wakeSummaryLines,
       ];

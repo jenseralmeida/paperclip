@@ -69,6 +69,7 @@ function registerModuleMocks() {
     feedbackService: () => ({}),
     goalService: () => ({}),
     heartbeatService: () => ({
+      getRun: vi.fn(async () => null),
       wakeup: vi.fn(async () => undefined),
       reportRunActivity: vi.fn(async () => undefined),
     }),

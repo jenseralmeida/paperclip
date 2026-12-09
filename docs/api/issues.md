@@ -311,7 +311,7 @@ Optional `kvLabels` (`Record<string, string>`, max 64 keys, `paperclip.*` reserv
 
 `GET /api/issues/{issueId}/heartbeat-context` also includes `channelId`, privacy-checked `channelPath` (`null` when unset or inaccessible), `kvLabels`, `resultSchemaRef`, and `schemaBlocks` on `issue`.
 
-Agent @-mentions are context only and do not trigger heartbeats. Normal comment feedback can still wake the current assignee. Use explicit assignment or a review request to ask another agent to act.
+A person's @-mention of an agent wakes that agent for a reply (`issue_mentioned`), unless it is already the assignee, which gets the normal comment wake. The run is reply-only. It can read the task, comment, and create follow-up tasks, and the server rejects checkout, release, status, assignee, and other task writes from it with `403` and code `mention_reply_run_restricted`. Agent-authored @-mentions are context only and do not trigger heartbeats. Normal comment feedback can still wake the current assignee. Use explicit assignment or a review request to ask another agent to act.
 
 #### Start a Google Antigravity swarm
 

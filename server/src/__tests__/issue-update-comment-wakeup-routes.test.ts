@@ -23,6 +23,8 @@ const mockIssueService = vi.hoisted(() => ({
   getByIdForUpdate: vi.fn(),
   update: vi.fn(),
   addComment: vi.fn(),
+  create: vi.fn(),
+  createChild: vi.fn(),
   findMentionedAgents: vi.fn(),
   getRelationSummaries: vi.fn(),
   getDependencyReadiness: vi.fn(),
@@ -34,6 +36,14 @@ const mockIssueService = vi.hoisted(() => ({
 
 const mockPauseGate = vi.hoisted(() => vi.fn(async (): Promise<Record<string, unknown> | null> => null));
 const mockExecutionBlocker = vi.hoisted(() => vi.fn(async (): Promise<Record<string, unknown> | null> => null));
+vi.mock("../services/agent-interaction-policy.js", () => ({
+  agentInteractionDenial: vi.fn(async () => null),
+  assertAgentInteraction: vi.fn(async () => undefined),
+}));
+vi.mock("../services/cross-issue-influence-limit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../services/cross-issue-influence-limit.js")>()),
+  observeCrossIssueInfluence: vi.fn(async () => null),
+}));
 vi.mock("../services/execution-blocker.js", () => ({ getExecutionBlocker: mockExecutionBlocker }));
 const mockAccessDecide = vi.hoisted(() => vi.fn(async (input: { action?: string; resource?: { issueId?: string } }) => ({
   allowed: true,
@@ -192,6 +202,36 @@ async function createApp(transaction: (callback: (tx: Record<string, never>) => 
   app.use("/api", issueRoutes({
     transaction,
     select: () => ({ from: () => ({ where: async () => [] }) }),
+  } as any, {} as any));
+  app.use(errorHandler);
+  return app;
+}
+
+function emptyQuery(): any {
+  const query: any = new Proxy(() => undefined, {
+    get: (_target, prop) => (prop === "then" ? (resolve: (rows: unknown[]) => void) => resolve([]) : query),
+    apply: () => query,
+  });
+  return query;
+}
+
+async function createAgentApp(agentId: string, runId: string) {
+  const [{ errorHandler }, { issueRoutes }] = await loadAppModules();
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    (req as any).actor = {
+      type: "agent",
+      agentId,
+      companyId: "company-1",
+      runId,
+      source: "agent_jwt",
+    };
+    next();
+  });
+  app.use("/api", issueRoutes({
+    transaction: async (callback: (tx: Record<string, never>) => Promise<unknown>) => callback(emptyQuery()),
+    select: () => emptyQuery(),
   } as any, {} as any));
   app.use(errorHandler);
   return app;
@@ -793,7 +833,7 @@ describe("issue update comment wakeups", () => {
 
   it.each((["post", "patch"] as const).flatMap((method) =>
     ["assignee_comment", "board_comment", "human_owned", "unassigned", "blocked_parent", "done_parent", "done_comment", ...(method === "patch" ? ["closing_comment"] : [])].map((scenario) => ({ method, scenario })),
-  ))("keeps $method mentions as context for $scenario", async ({ method, scenario }) => {
+  ))("routes $method mentions for $scenario by who wrote the comment", async ({ method, scenario }) => {
     const selfComment = ["assignee_comment", "blocked_parent", "done_parent", "done_comment", "closing_comment"].includes(scenario);
     const existing = makeIssue({
       assigneeAgentId: ["human_owned", "unassigned"].includes(scenario) ? null : ASSIGNEE_AGENT_ID,
@@ -837,11 +877,26 @@ describe("issue update comment wakeups", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(mockIssueService.addComment).toHaveBeenCalledTimes(1);
     expect(mockIssueService.addComment.mock.calls[0].slice(0, 2)).toEqual([existing.id, body]);
-    expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(scenario === "board_comment" ? 1 : 0);
+    // Comments stamped with an agent run stay context only. A person's comment
+    // wakes the mentioned agent for a reply, and the assignee still gets its own wake.
+    const personAuthored = ["board_comment", "human_owned", "unassigned"].includes(scenario);
+    expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(
+      scenario === "board_comment" ? 2 : personAuthored ? 1 : 0,
+    );
     if (scenario === "board_comment") {
       expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(ASSIGNEE_AGENT_ID, expect.objectContaining({
         reason: "issue_commented", contextSnapshot: expect.objectContaining({ issueId: existing.id }),
       }));
+    }
+    if (personAuthored) {
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(MENTIONED_AGENT_ID, expect.objectContaining({
+        reason: "issue_mentioned",
+        contextSnapshot: expect.objectContaining({
+          issueId: existing.id, commentId: originalComment.id, wakeReason: "issue_mentioned", mentionReplyOnly: true,
+        }),
+      }));
+    } else {
+      expect(mockHeartbeatService.wakeup).not.toHaveBeenCalledWith(MENTIONED_AGENT_ID, expect.anything());
     }
     expect(mockIssueService.update.mock.calls.every(([id]) => id === existing.id)).toBe(true);
   });
@@ -969,6 +1024,153 @@ describe("issue update comment wakeups", () => {
         }),
       }),
     );
+  });
+
+  describe("person mention replies", () => {
+    const MENTION_RUN_ID = "77777777-7777-4777-8777-777777777777";
+    const mentionComment = (existing: ReturnType<typeof makeIssue>, extra: Record<string, unknown> = {}) => ({
+      id: "mention-comment", issueId: existing.id, companyId: existing.companyId,
+      body: `[@QA](agent://${MENTIONED_AGENT_ID}) can you weigh in?`, ...extra,
+    });
+
+    it("wakes a non-assignee agent once, and the assignee only through its normal comment wake", async () => {
+      const existing = makeIssue({ assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, status: "in_progress" });
+      mockIssueService.getById.mockResolvedValue(existing);
+      mockIssueService.addComment.mockResolvedValue(mentionComment(existing));
+      mockIssueService.findMentionedAgents.mockResolvedValue([MENTIONED_AGENT_ID, ASSIGNEE_AGENT_ID, MENTIONED_AGENT_ID]);
+
+      const res = await request(await createApp())
+        .post(`/api/issues/${existing.id}/comments`)
+        .send({ body: mentionComment(existing).body });
+
+      expect(res.status).toBe(201);
+      await vi.waitFor(() => expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(2));
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(ASSIGNEE_AGENT_ID, expect.objectContaining({
+        reason: "issue_commented",
+      }));
+      expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(MENTIONED_AGENT_ID, expect.objectContaining({
+        source: "automation",
+        reason: "issue_mentioned",
+        requestedByActorType: "user",
+        payload: expect.objectContaining({ issueId: existing.id, commentId: "mention-comment" }),
+        contextSnapshot: expect.objectContaining({
+          issueId: existing.id, taskId: existing.id, commentId: "mention-comment",
+          wakeReason: "issue_mentioned", source: "comment.mention", mentionReplyOnly: true,
+        }),
+      }));
+    });
+
+    it("does not wake a mentioned agent when an agent wrote the comment", async () => {
+      const existing = makeIssue({ assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, status: "in_progress" });
+      mockIssueService.getById.mockResolvedValue(existing);
+      mockIssueService.addComment.mockResolvedValue(mentionComment(existing, {
+        authorAgentId: ASSIGNEE_AGENT_ID, createdByRunId: SOURCE_RUN_ID,
+      }));
+      mockIssueService.findMentionedAgents.mockResolvedValue([MENTIONED_AGENT_ID]);
+      mockHeartbeatService.getRun.mockResolvedValue({
+        id: SOURCE_RUN_ID, companyId: existing.companyId, agentId: ASSIGNEE_AGENT_ID, status: "running",
+        contextSnapshot: { issueId: existing.id },
+      });
+
+      const res = await request(await createAgentApp(ASSIGNEE_AGENT_ID, SOURCE_RUN_ID))
+        .post(`/api/issues/${existing.id}/comments`)
+        .send({ body: mentionComment(existing).body });
+
+      expect(res.status).toBe(201);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockIssueService.findMentionedAgents).not.toHaveBeenCalled();
+      expect(mockHeartbeatService.wakeup).not.toHaveBeenCalledWith(MENTIONED_AGENT_ID, expect.anything());
+    });
+
+    describe("a reply-only mention run", () => {
+      const existing = makeIssue({
+        assigneeAgentId: ASSIGNEE_AGENT_ID, assigneeUserId: null, status: "in_progress",
+      });
+
+      beforeEach(() => {
+        mockIssueService.getById.mockResolvedValue(existing);
+        mockHeartbeatService.getRun.mockResolvedValue({
+          id: MENTION_RUN_ID, companyId: existing.companyId, agentId: MENTIONED_AGENT_ID, status: "running",
+          contextSnapshot: { issueId: existing.id, wakeReason: "issue_mentioned", mentionReplyOnly: true },
+        });
+      });
+
+      const expectRestricted = (res: request.Response) => {
+        expect(res.status).toBe(403);
+        expect(res.body.code).toBe("mention_reply_run_restricted");
+        expect(mockIssueService.update).not.toHaveBeenCalled();
+        expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+      };
+
+      it("cannot check out or release the task", async () => {
+        const app = await createAgentApp(MENTIONED_AGENT_ID, MENTION_RUN_ID);
+        expectRestricted(await request(app).post(`/api/issues/${existing.id}/checkout`)
+          .send({ agentId: MENTIONED_AGENT_ID, expectedStatuses: ["todo", "in_progress"] }));
+        expectRestricted(await request(app).post(`/api/issues/${existing.id}/release`).send({}));
+      });
+
+      it.each([
+        { status: "done" },
+        { status: "in_progress", comment: "taking this" },
+        { assigneeAgentId: MENTIONED_AGENT_ID },
+        { assigneeAgentId: null, assigneeUserId: "local-board" },
+        { title: "new title" },
+      ])("cannot change the task through PATCH %j", async (patch) => {
+        const app = await createAgentApp(MENTIONED_AGENT_ID, MENTION_RUN_ID);
+        expectRestricted(await request(app).patch(`/api/issues/${existing.id}`).send(patch));
+        expect(mockIssueService.addComment).not.toHaveBeenCalled();
+      });
+
+      it.each(["reopen", "resume", "interrupt"])("cannot use the %s comment flag", async (flag) => {
+        const app = await createAgentApp(MENTIONED_AGENT_ID, MENTION_RUN_ID);
+        expectRestricted(await request(app).post(`/api/issues/${existing.id}/comments`)
+          .send({ body: "reply", [flag]: true }));
+        expect(mockIssueService.addComment).not.toHaveBeenCalled();
+      });
+
+      it("can reply with a comment, by POST or by a comment-only PATCH", async () => {
+        mockIssueService.addComment.mockResolvedValue({
+          id: "reply-comment", issueId: existing.id, companyId: existing.companyId, body: "Only the assignee does this.",
+          authorAgentId: MENTIONED_AGENT_ID, createdByRunId: MENTION_RUN_ID,
+        });
+        mockIssueService.update.mockResolvedValue(existing);
+        const app = await createAgentApp(MENTIONED_AGENT_ID, MENTION_RUN_ID);
+
+        const posted = await request(app).post(`/api/issues/${existing.id}/comments`)
+          .send({ body: "Only the assignee does this." });
+        expect(posted.status).toBe(201);
+        const patched = await request(app).patch(`/api/issues/${existing.id}`)
+          .send({ comment: "Only the assignee does this." });
+        expect(patched.status).toBe(200);
+        expect(mockIssueService.addComment).toHaveBeenCalledTimes(2);
+        expect(patched.body.status).toBe("in_progress");
+      });
+
+      it("is not blocked from creating a follow-up task", async () => {
+        const child = makeIssue({ id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", parentId: existing.id, identifier: "PAP-1001" });
+        mockIssueService.create.mockResolvedValue(child);
+        mockIssueService.createChild.mockResolvedValue({ issue: child, parentBlockerAdded: false });
+        const app = await createAgentApp(MENTIONED_AGENT_ID, MENTION_RUN_ID);
+
+        const created = await request(app).post("/api/companies/company-1/issues")
+          .send({ title: "Follow up", parentId: existing.id });
+        const childCreated = await request(app).post(`/api/issues/${existing.id}/children`)
+          .send({ title: "Follow up" });
+
+        expect(created.body.code).not.toBe("mention_reply_run_restricted");
+        expect(childCreated.body.code).not.toBe("mention_reply_run_restricted");
+      });
+
+      it("does not restrict an agent run that was not woken by a mention", async () => {
+        mockHeartbeatService.getRun.mockResolvedValue({
+          id: MENTION_RUN_ID, companyId: existing.companyId, agentId: MENTIONED_AGENT_ID, status: "running",
+          contextSnapshot: { issueId: existing.id, wakeReason: "issue_assigned" },
+        });
+        const res = await request(await createAgentApp(MENTIONED_AGENT_ID, MENTION_RUN_ID))
+          .post(`/api/issues/${existing.id}/release`).send({});
+        expect(res.body.code).not.toBe("mention_reply_run_restricted");
+      });
+    });
   });
 
 });
