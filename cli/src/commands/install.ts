@@ -244,6 +244,35 @@ function gitBuildEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return env;
 }
 
+const CLAUDE_BRIDGE_PACKAGE = "@agentclientprotocol/claude-agent-acp";
+const CLAUDE_RUNTIME_PACKAGE = "@anthropic-ai/claude-agent-sdk";
+
+// `npm install` ignores the checkout's pnpm patches, so the Claude bridge that the payload hoists to
+// its top level is unpatched. adapter-claude-local runs that copy when `agentCommand` is unset.
+// Apply the checkout's patch to it the way prepare-bundled-package.mjs does for the server's bundled
+// copy. Returns warnings for a bridge version that the checkout did not qualify.
+export async function patchGitInstallClaudeBridge(checkoutPath: string, payloadPath: string, runCommand: CommandRunner): Promise<string[]> {
+  const bridgePath = path.join(payloadPath, "node_modules", ...CLAUDE_BRIDGE_PACKAGE.split("/"));
+  if (!fs.existsSync(path.join(bridgePath, "package.json"))) return [];
+  const { version } = JSON.parse(fs.readFileSync(path.join(bridgePath, "package.json"), "utf8")) as { version: string };
+  const specifier = `${CLAUDE_BRIDGE_PACKAGE}@${version}`;
+  const rootPackage = JSON.parse(fs.readFileSync(path.join(checkoutPath, "package.json"), "utf8")) as { pnpm?: { overrides?: Record<string, string>; patchedDependencies?: Record<string, string> } };
+  const warnings: string[] = [];
+  const patchRelativePath = rootPackage.pnpm?.patchedDependencies?.[specifier];
+  if (patchRelativePath === undefined) {
+    warnings.push(`The payload bridge ${specifier} has no patch in this checkout, so the claude-local agents that have no agentCommand run an unpatched bridge.`);
+  } else {
+    const patchPath = path.resolve(checkoutPath, patchRelativePath);
+    if (path.relative(checkoutPath, patchPath).startsWith("..")) throw new Error(`Patch path for ${specifier} must stay inside the checkout.`);
+    await runCommand("patch", ["-p1", "--forward", "-d", bridgePath, "-i", patchPath], { maxBuffer: 4 * 1024 * 1024 });
+  }
+  const pinSelectors = Object.keys(rootPackage.pnpm?.overrides ?? {}).filter((selector) => selector.startsWith(`${CLAUDE_BRIDGE_PACKAGE}@`) && selector.endsWith(`>${CLAUDE_RUNTIME_PACKAGE}`));
+  if (pinSelectors.length > 0 && !pinSelectors.includes(`${specifier}>${CLAUDE_RUNTIME_PACKAGE}`)) {
+    warnings.push(`The SDK pin ${pinSelectors.join(", ")} does not match the payload bridge ${specifier}.`);
+  }
+  return warnings;
+}
+
 export async function installGitPayload(repo: string, sha: string, runCommand: CommandRunner, paths = resolveInstallStorePaths()): Promise<{ payloadPath: string; reused: boolean; version: string }> {
   const identifier = sha.slice(0, 12);
   const payloadPath = payloadPathFor(paths, "git", identifier);
@@ -302,6 +331,7 @@ export async function installGitPayload(repo: string, sha: string, runCommand: C
       throw new Error(`Git install packaging produced ${workspaceTarballs.length} workspace tarballs; expected ${workspacePackages.length}.`);
     }
     await runCommand("npm", ["install", "--prefix", stagedPayload, path.join(stagingRoot, cliTarball), ...workspaceTarballs.map((entry) => path.join(stagingRoot, entry)), "--no-audit", "--no-fund"], { cwd: stagingRoot, maxBuffer: 32 * 1024 * 1024 });
+    for (const warning of await patchGitInstallClaudeBridge(checkoutPath, stagedPayload, runCommand)) console.warn(pc.yellow(`Warning: ${warning}`));
     await smokePayload(stagedPayload, metadata.version, runCommand);
     fs.renameSync(stagedPayload, payloadPath);
     return { payloadPath, reused: false, version: metadata.version };

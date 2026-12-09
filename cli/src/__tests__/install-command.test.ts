@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CommandRunner,
   installCommand,
   installGitPayload,
+  patchGitInstallClaudeBridge,
   resolveGitHubRef,
   resolveGitInstallRequest,
   resolveGitInstallWorkspacePackages,
@@ -381,6 +384,90 @@ describe("managed install commands", () => {
     const runCommand = vi.fn(async () => ({ stdout: "", stderr: "" }));
     await expect(installGitPayload("paperclipai/paperclip", "4".repeat(40), runCommand, paths)).rejects.toThrow("unsafe payload root");
     expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  describe("patchGitInstallClaudeBridge", () => {
+    const bridge = "@agentclientprotocol/claude-agent-acp";
+    const execFileAsync = promisify(execFile);
+    const realRunCommand: CommandRunner = (file, args, options) => execFileAsync(file, args, options) as Promise<{ stdout: string; stderr: string }>;
+    const patchText = [
+      "diff --git a/dist/index.js b/dist/index.js",
+      "--- a/dist/index.js",
+      "+++ b/dist/index.js",
+      "@@ -1 +1 @@",
+      "-const patched = false;",
+      "+const patched = true;",
+      "",
+    ].join("\n");
+
+    function createFixture(input: { bridgeVersion?: string | null; patchedDependencies?: Record<string, string>; overrides?: Record<string, string> }) {
+      const checkout = path.join(root, "checkout");
+      const payload = path.join(root, "payload");
+      fs.mkdirSync(path.join(checkout, "patches"), { recursive: true });
+      fs.writeFileSync(path.join(checkout, "patches", "bridge.patch"), patchText);
+      fs.writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ pnpm: { patchedDependencies: input.patchedDependencies ?? {}, overrides: input.overrides ?? {} } }));
+      const bridgeDir = path.join(payload, "node_modules", ...bridge.split("/"));
+      if (input.bridgeVersion !== null) {
+        fs.mkdirSync(path.join(bridgeDir, "dist"), { recursive: true });
+        fs.writeFileSync(path.join(bridgeDir, "package.json"), JSON.stringify({ name: bridge, version: input.bridgeVersion ?? "0.73.0" }));
+        fs.writeFileSync(path.join(bridgeDir, "dist", "index.js"), "const patched = false;\n");
+      }
+      return { checkout, payload, entry: path.join(bridgeDir, "dist", "index.js") };
+    }
+
+    it("applies the checkout patch to the top-level bridge of the payload", async () => {
+      const { checkout, payload, entry } = createFixture({ patchedDependencies: { [`${bridge}@0.73.0`]: "patches/bridge.patch" }, overrides: { [`${bridge}@0.73.0>@anthropic-ai/claude-agent-sdk`]: "0.3.328" } });
+      await expect(patchGitInstallClaudeBridge(checkout, payload, realRunCommand)).resolves.toEqual([]);
+      expect(fs.readFileSync(entry, "utf8")).toBe("const patched = true;\n");
+    });
+
+    it("warns and leaves the bridge alone when the checkout has no patch for its version", async () => {
+      const { checkout, payload, entry } = createFixture({ bridgeVersion: "0.73.1", patchedDependencies: { [`${bridge}@0.73.0`]: "patches/bridge.patch" }, overrides: { [`${bridge}@0.73.0>@anthropic-ai/claude-agent-sdk`]: "0.3.328" } });
+      const warnings = await patchGitInstallClaudeBridge(checkout, payload, realRunCommand);
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toContain(`${bridge}@0.73.1 has no patch`);
+      expect(warnings[1]).toContain(`does not match the payload bridge ${bridge}@0.73.1`);
+      expect(fs.readFileSync(entry, "utf8")).toBe("const patched = false;\n");
+    });
+
+    it("does nothing when the payload has no bridge", async () => {
+      const { checkout, payload } = createFixture({ bridgeVersion: null });
+      const runCommand = vi.fn(realRunCommand);
+      await expect(patchGitInstallClaudeBridge(checkout, payload, runCommand)).resolves.toEqual([]);
+      expect(runCommand).not.toHaveBeenCalled();
+    });
+
+    it("refuses a patch path outside the checkout", async () => {
+      const { checkout, payload } = createFixture({ patchedDependencies: { [`${bridge}@0.73.0`]: "../outside.patch" } });
+      const runCommand = vi.fn(realRunCommand);
+      await expect(patchGitInstallClaudeBridge(checkout, payload, runCommand)).rejects.toThrow("inside the checkout");
+      expect(runCommand).not.toHaveBeenCalled();
+    });
+
+    it("runs during a git install after npm install and before the smoke check", async () => {
+      const sha = "e".repeat(40);
+      const inner = createGitCheckoutRunCommand(sha);
+      const order: string[] = [];
+      const runCommand = vi.fn<CommandRunner>(async (file, args, options) => {
+        if (file === "npm" && args[0] === "install") {
+          const result = await inner(file, args, options);
+          const bridgeDir = path.join(args[args.indexOf("--prefix") + 1], "node_modules", ...bridge.split("/"));
+          fs.mkdirSync(bridgeDir, { recursive: true });
+          fs.writeFileSync(path.join(bridgeDir, "package.json"), JSON.stringify({ name: bridge, version: "0.73.0" }));
+          const checkoutPath = args[args.indexOf("--prefix") + 1].replace(/payload$/, "source");
+          fs.writeFileSync(path.join(checkoutPath, "package.json"), JSON.stringify({ pnpm: { patchedDependencies: { [`${bridge}@0.73.0`]: "patches/bridge.patch" } } }));
+          fs.mkdirSync(path.join(checkoutPath, "patches"), { recursive: true });
+          fs.writeFileSync(path.join(checkoutPath, "patches", "bridge.patch"), patchText);
+          order.push("npm install");
+          return result;
+        }
+        if (file === "patch") { order.push("patch"); return { stdout: "", stderr: "" }; }
+        if (file === process.execPath && args[0] !== undefined && !args[0].endsWith("prepare-bundled-package.mjs")) order.push("smoke");
+        return inner(file, args, options);
+      });
+      await installGitPayload("paperclipai/paperclip", sha, runCommand, resolveInstallStorePaths());
+      expect(order).toEqual(["npm install", "patch", "smoke"]);
+    });
   });
 
 });
