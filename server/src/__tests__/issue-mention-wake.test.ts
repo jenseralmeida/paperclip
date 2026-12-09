@@ -60,7 +60,7 @@ describe("mentionReplyRunRestriction", () => {
   const check = (method: string, path: string, body: unknown = {}) =>
     mentionReplyRunRestriction({ method, path, body });
 
-  it.each([
+  it.each<[string, string, unknown?]>([
     ["GET", "/issues/i1"],
     ["POST", "/issues/i1/comments"],
     ["POST", "/issues/i1/comments/"],
@@ -73,7 +73,7 @@ describe("mentionReplyRunRestriction", () => {
     expect(check(method, path, body)).toBeNull();
   });
 
-  it.each([
+  it.each<[string, string, unknown?]>([
     ["POST", "/issues/i1/checkout"],
     ["POST", "/issues/i1/release"],
     ["PATCH", "/issues/i1", { status: "done" }],
