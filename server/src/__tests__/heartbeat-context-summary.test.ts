@@ -681,6 +681,31 @@ describe("buildPaperclipTaskMarkdown", () => {
 });
 
 describe("mergeCoalescedContextSnapshot", () => {
+  it("keeps the reason of a run with other work when a mention wake folds into it", () => {
+    const merged = mergeCoalescedContextSnapshot(
+      { issueId: "issue-1", wakeReason: "execution_review_requested" },
+      { issueId: "issue-1", wakeCommentId: "comment-1", wakeReason: "issue_mentioned" },
+    );
+    expect(merged.wakeReason).toBe("execution_review_requested");
+    expect(merged.wakeCommentId).toBe("comment-1");
+  });
+
+  it("lets an assignment wake replace the reason of a queued mention reply run", () => {
+    const merged = mergeCoalescedContextSnapshot(
+      { issueId: "issue-1", wakeReason: "issue_mentioned" },
+      { issueId: "issue-1", wakeReason: "issue_assigned" },
+    );
+    expect(merged.wakeReason).toBe("issue_assigned");
+  });
+
+  it("keeps the mention reason when a second mention wake folds into a mention run", () => {
+    const merged = mergeCoalescedContextSnapshot(
+      { issueId: "issue-1", wakeReason: "issue_mentioned" },
+      { issueId: "issue-1", wakeReason: "issue_mentioned" },
+    );
+    expect(merged.wakeReason).toBe("issue_mentioned");
+  });
+
   it("clears stale accepted-plan interaction state when merging a later ordinary comment wake", () => {
     const merged = mergeCoalescedContextSnapshot(
       {

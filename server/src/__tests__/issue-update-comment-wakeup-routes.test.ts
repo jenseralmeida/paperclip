@@ -237,7 +237,15 @@ async function createAgentApp(agentId: string, runId: string) {
     };
     next();
   });
-  app.use("/api", mentionReplyRunGuard(mockHeartbeatService as any));
+  app.use("/api", mentionReplyRunGuard({
+    getRunWakeContext: async (id) => {
+      const run = await mockHeartbeatService.getRun(id);
+      if (!run) return null;
+      const context = run.contextSnapshot as { wakeReason?: string } | null | undefined;
+      return { agentId: run.agentId as string, wakeReason: context?.wakeReason ?? null };
+    },
+    hasRunningMentionReplyRun: async () => false,
+  }));
   app.use("/api", issueRoutes({
     transaction: async (callback: (tx: Record<string, never>) => Promise<unknown>) => callback(emptyQuery()),
     select: () => emptyQuery(),
@@ -901,7 +909,7 @@ describe("issue update comment wakeups", () => {
       expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(MENTIONED_AGENT_ID, expect.objectContaining({
         reason: "issue_mentioned",
         contextSnapshot: expect.objectContaining({
-          issueId: existing.id, commentId: originalComment.id, wakeReason: "issue_mentioned", mentionReplyOnly: true,
+          issueId: existing.id, commentId: originalComment.id, wakeReason: "issue_mentioned",
         }),
       }));
     } else {
@@ -1064,7 +1072,7 @@ describe("issue update comment wakeups", () => {
         payload: expect.objectContaining({ issueId: existing.id, commentId: "mention-comment" }),
         contextSnapshot: expect.objectContaining({
           issueId: existing.id, taskId: existing.id, commentId: "mention-comment",
-          wakeReason: "issue_mentioned", source: "comment.mention", mentionReplyOnly: true,
+          wakeReason: "issue_mentioned", source: "comment.mention",
         }),
       }));
     });
@@ -1100,7 +1108,7 @@ describe("issue update comment wakeups", () => {
         mockIssueService.getById.mockResolvedValue(existing);
         mockHeartbeatService.getRun.mockResolvedValue({
           id: MENTION_RUN_ID, companyId: existing.companyId, agentId: MENTIONED_AGENT_ID, status: "running",
-          contextSnapshot: { issueId: existing.id, wakeReason: "issue_mentioned", mentionReplyOnly: true },
+          contextSnapshot: { issueId: existing.id, wakeReason: "issue_mentioned" },
         });
       });
 

@@ -121,6 +121,10 @@ rollout mode, and fails closed with the cap in the error once enforcement is
 active. Writes to the run's own source issue are not counted. Assignee self-comments do not
 wake the assignee, and a non-assignee comment cannot mint a mention grant.
 
+A person's @-mention of an agent that is not the assignee wakes that agent for a
+reply (`issue_mentioned`). The run is reply-only: it can comment and create
+follow-up tasks, and the server refuses checkout, release, status, assignee, and
+other task writes from it with `403` and code `mention_reply_run_restricted`.
 Agent @-mentions are context links only: they do not wake the mentioned agent,
 assign work, or forward comments to another task. Normal comment feedback still
 routes to the current assignee. Work for another agent requires explicit

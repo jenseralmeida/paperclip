@@ -20,7 +20,7 @@ describe("buildIssueMentionWakeups", () => {
       requestedByActorType: "user",
       requestedByActorId: "local-board",
       payload: { issueId: "issue-1", commentId: "comment-1", mutation: "comment" },
-      contextSnapshot: { wakeReason: "issue_mentioned", mentionReplyOnly: true, wakeCommentId: "comment-1" },
+      contextSnapshot: { wakeReason: "issue_mentioned", wakeCommentId: "comment-1" },
     });
   });
 

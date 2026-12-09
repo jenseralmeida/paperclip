@@ -111,6 +111,7 @@ import {
   sanitizeQuarantinedCommentForHigherTrust,
 } from "../source-trust.js";
 import { redactSensitiveText } from "../../redaction.js";
+import { ISSUE_MENTIONED_WAKE_REASON } from "../issue-mention-wake.js";
 import { createRunSecretRedactionRegistry } from "../run-secret-redaction.js";
 import {
   readPaperclipSkillSyncPreference,
@@ -1928,6 +1929,17 @@ export function mergeCoalescedContextSnapshot(
     if (existing[PAPERCLIP_EXTERNAL_CHAT_EXECUTION_BOUND_KEY] === true) {
       merged[PAPERCLIP_EXTERNAL_CHAT_EXECUTION_BOUND_KEY] = true;
     }
+  }
+  // A mention wake restricts its run to a reply, so it must not replace the
+  // reason of a run that has other work. Assignment and review wakes still
+  // replace a mention reason, which lifts the restriction.
+  const existingWakeReason = readNonEmptyString(existing.wakeReason);
+  if (
+    incoming.wakeReason === ISSUE_MENTIONED_WAKE_REASON &&
+    existingWakeReason &&
+    existingWakeReason !== ISSUE_MENTIONED_WAKE_REASON
+  ) {
+    merged.wakeReason = existingWakeReason;
   }
   if (
     !hasInteractionContinuationWakeContext(incoming) &&

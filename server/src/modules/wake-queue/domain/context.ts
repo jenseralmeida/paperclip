@@ -7,6 +7,8 @@
 import { extractWakeCommentIds, WAKE_COMMENT_IDS_KEY, wakeChatConversationsConflict } from "../../run-dispatch/index.js";
 import { parseObject, readNonEmptyString } from "./values.js";
 
+// Same value as `ISSUE_MENTIONED_WAKE_REASON` in the issue mention wake service.
+const ISSUE_MENTIONED_WAKE_REASON = "issue_mentioned";
 const PAPERCLIP_WAKE_PAYLOAD_KEY = "paperclipWake";
 const PAPERCLIP_WAKE_COMMENT_KEY = "paperclipWakeComment";
 const PAPERCLIP_TASK_MARKDOWN_KEY = "paperclipTaskMarkdown";
@@ -74,7 +76,9 @@ export function hasInteractionContinuationWakeContext(contextSnapshot: Record<st
  * its own immutable decision and continuation, so it never merges with
  * comments or another card, in either arrival order. A reviewed chat run
  * attests exactly one conversation, so a reply from another conversation on
- * the same issue queues as its own wake.
+ * the same issue queues as its own wake. A mention wake restricts its run to a
+ * reply, so it never joins a run that has other work; the reverse is allowed,
+ * and lifts the restriction.
  */
 export function wakeMustNotJoinActiveRun(
   activeRunContext: unknown,
@@ -86,6 +90,8 @@ export function wakeMustNotJoinActiveRun(
   return hasRetainedExternalChatRetry(activeRunContext) || interactionReceipt || Boolean(parseObject(activeRunContext).interactionId) ||
     Boolean(readNonEmptyString(parseObject(activeRunContext).contextCompactionRequestId)) ||
     Boolean(readNonEmptyString(wakeContext.contextCompactionRequestId)) ||
+    (readNonEmptyString(wakeContext.wakeReason) === ISSUE_MENTIONED_WAKE_REASON &&
+      readNonEmptyString(parseObject(activeRunContext).wakeReason) !== ISSUE_MENTIONED_WAKE_REASON) ||
     wakeChatConversationsConflict(activeRunContext, wakeContext);
 }
 
