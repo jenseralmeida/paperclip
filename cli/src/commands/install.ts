@@ -181,6 +181,40 @@ export async function smokePayload(payloadPath: string, expectedVersion: string,
   }
 }
 
+const CLAUDE_BRIDGE_OVERRIDE_PATTERN = /^@agentclientprotocol\/claude-agent-acp@\d+\.\d+\.\d+$/;
+const CLAUDE_SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
+
+// npm applies `overrides` only from the project it installs into, never from a dependency.
+// The published CLI manifest carries the Claude SDK pin the workspace qualified, so read it
+// from the registry and write it into the payload manifest. Versions published before the
+// pin have no `overrides` field and install as before.
+export async function resolvePublishedInstallOverrides(
+  version: string,
+  runCommand: CommandRunner,
+): Promise<Record<string, Record<string, string>>> {
+  const result = await runCommand(
+    "npm",
+    ["view", `paperclipai@${version}`, "overrides", "--json", `--registry=${PUBLIC_NPM_REGISTRY}`],
+    { maxBuffer: 1024 * 1024 },
+  );
+  const trimmed = result.stdout.trim();
+  if (!trimmed) return {};
+  let parsed: unknown;
+  try { parsed = JSON.parse(trimmed); } catch { throw new Error(`npm returned an invalid overrides response for paperclipai@${version}.`); }
+  // npm 12 wraps single-value `npm view --json` output in an array.
+  if (Array.isArray(parsed) && parsed.length === 1) parsed = parsed[0];
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`npm returned an unexpected overrides response for paperclipai@${version}.`);
+  }
+  const overrides: Record<string, Record<string, string>> = {};
+  for (const [selector, pin] of Object.entries(parsed)) {
+    const sdkVersion = pin && typeof pin === "object" ? (pin as Record<string, unknown>)[CLAUDE_SDK_PACKAGE] : undefined;
+    if (!CLAUDE_BRIDGE_OVERRIDE_PATTERN.test(selector) || typeof sdkVersion !== "string" || !EXACT_VERSION_PATTERN.test(sdkVersion)) continue;
+    overrides[selector] = { [CLAUDE_SDK_PACKAGE]: sdkVersion };
+  }
+  return overrides;
+}
+
 export async function installNpmPayload(
   version: string,
   runCommand: CommandRunner,
@@ -209,6 +243,14 @@ export async function installNpmPayload(
       `registry=${PUBLIC_NPM_REGISTRY}\n@paperclipai:registry=${PUBLIC_NPM_REGISTRY}\n`,
       { mode: 0o600 },
     );
+    const overrides = await resolvePublishedInstallOverrides(version, runCommand);
+    if (Object.keys(overrides).length > 0) {
+      fs.mkdirSync(stagingPath, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        path.join(stagingPath, "package.json"),
+        `${JSON.stringify({ name: "paperclip-install-payload", private: true, overrides }, null, 2)}\n`,
+      );
+    }
     await runCommand(
       "npm",
       [

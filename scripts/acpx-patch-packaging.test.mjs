@@ -212,6 +212,17 @@ test("published Claude bridge pins its qualified SDK and provider dependency clo
   });
 });
 
+test("published CLI manifest carries the qualified Claude SDK pin for the npm install channel", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "paperclip-cli-manifest-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const output = join(directory, "package.json");
+  execFileSync(process.execPath, [new URL("./generate-npm-package-json.mjs", import.meta.url).pathname, "--output", output], { stdio: "pipe" });
+  const published = JSON.parse(readFileSync(output, "utf8"));
+  const { agentServerPackage, agentServerVersion, agentRuntimePackage, agentRuntimeVersion } = profileData.profiles.claude;
+  assert.equal(published.dependencies[agentServerPackage], `^${agentServerVersion}`);
+  assert.deepEqual(published.overrides, { [`${agentServerPackage}@${agentServerVersion}`]: { [agentRuntimePackage]: agentRuntimeVersion } });
+});
+
 test("published Codex bridge uses its qualified producer closure without consumer overrides", () => {
   const published = materializePublishManifest(serverPackage);
   const { installManifest, profiles } = configureBundledProviderOverrides(

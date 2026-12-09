@@ -119,6 +119,24 @@ if (Object.keys(sortedOptDeps).length > 0) {
   publishPkg.optionalDependencies = sortedOptDeps;
 }
 
+// npm ignores the workspace's `pnpm.overrides`, and it applies `overrides` only from the
+// project it installs into. Publish the Claude SDK pin so `paperclipai install` can read it
+// with `npm view` and write it into the payload manifest before it installs the CLI.
+const claudeBridge = "@agentclientprotocol/claude-agent-acp";
+const claudeRuntime = "@anthropic-ai/claude-agent-sdk";
+const installOverrides = {};
+if (sortedDeps[claudeBridge]) {
+  const rootPkg = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
+  for (const [selector, version] of Object.entries(rootPkg.pnpm?.overrides ?? {})) {
+    const [bridge, runtime] = selector.split(">");
+    if (runtime !== claudeRuntime || !bridge?.startsWith(`${claudeBridge}@`)) continue;
+    installOverrides[bridge] = { [claudeRuntime]: version };
+  }
+}
+if (Object.keys(installOverrides).length > 0) {
+  publishPkg.overrides = installOverrides;
+}
+
 const output = JSON.stringify(publishPkg, null, 2) + "\n";
 const [outputFlag, outputPath, ...extraArgs] = process.argv.slice(2);
 if (extraArgs.length || (outputFlag !== undefined && (outputFlag !== "--output" || !outputPath))) {

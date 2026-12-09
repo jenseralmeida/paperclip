@@ -6,10 +6,12 @@ import {
   type CommandRunner,
   installCommand,
   installGitPayload,
+  installNpmPayload,
   resolveGitHubRef,
   resolveGitInstallRequest,
   resolveGitInstallWorkspacePackages,
   resolveNpmInstallRequest,
+  resolvePublishedInstallOverrides,
   resolvePublishedVersion,
   runCommandWithDiagnostics,
 } from "../commands/install.js";
@@ -227,6 +229,7 @@ describe("managed install commands", () => {
   it("installs through the shim, reports provenance, and uninstalls without deleting user data", async () => {
     const version = "2026.720.0";
     const runCommand = vi.fn(async (file: string, args: string[], _options?: unknown) => {
+      if (file === "npm" && args[0] === "view" && args[2] === "overrides") return { stdout: "", stderr: "" };
       if (file === "npm" && args[0] === "view") return { stdout: JSON.stringify(version), stderr: "" };
       if (file === "npm" && args[0] === "install") {
         const prefix = args[args.indexOf("--prefix") + 1];
@@ -278,6 +281,49 @@ describe("managed install commands", () => {
     expect(fs.existsSync(paths.cliRoot)).toBe(false);
     expect(fs.existsSync(paths.shimPath)).toBe(false);
     expect(fs.readFileSync(userData, "utf8")).toBe("keep");
+  });
+
+  it("reads the published Claude SDK pin and ignores other overrides", async () => {
+    const pin = { "@agentclientprotocol/claude-agent-acp@0.73.0": { "@anthropic-ai/claude-agent-sdk": "0.3.328" } };
+    const foreign = {
+      "@agentclientprotocol/codex-acp@1.6.2": { "@openai/codex": "0.170.0" },
+      "@agentclientprotocol/claude-agent-acp@^0.73.0": { "@anthropic-ai/claude-agent-sdk": "0.3.328" },
+      "@agentclientprotocol/claude-agent-acp@0.73.1": { "@anthropic-ai/claude-agent-sdk": "latest" },
+    };
+    const run = (stdout: string) => vi.fn(async (_file: string, _args: string[]) => ({ stdout, stderr: "" }));
+
+    const runCommand = run(JSON.stringify({ ...pin, ...foreign }));
+    await expect(resolvePublishedInstallOverrides("2026.1209.0", runCommand)).resolves.toEqual(pin);
+    expect(runCommand.mock.calls[0]?.[1].slice(0, 4)).toEqual(["view", "paperclipai@2026.1209.0", "overrides", "--json"]);
+    await expect(resolvePublishedInstallOverrides("2026.1209.0", run(JSON.stringify([pin])))).resolves.toEqual(pin);
+    await expect(resolvePublishedInstallOverrides("2026.1207.0", run(""))).resolves.toEqual({});
+    await expect(resolvePublishedInstallOverrides("2026.1209.0", run("not json"))).rejects.toThrow("invalid overrides response");
+    await expect(resolvePublishedInstallOverrides("2026.1209.0", run(JSON.stringify("2026.1209.0")))).rejects.toThrow("unexpected overrides response");
+  });
+
+  it("writes the published Claude SDK pin into the payload manifest before npm installs", async () => {
+    const version = "2026.1209.0";
+    const pin = { "@agentclientprotocol/claude-agent-acp@0.73.0": { "@anthropic-ai/claude-agent-sdk": "0.3.328" } };
+    let stagedManifest: unknown;
+    const runCommand = vi.fn(async (file: string, args: string[], _options?: unknown) => {
+      if (file === "npm" && args[0] === "view") return { stdout: JSON.stringify(pin), stderr: "" };
+      if (file === "npm" && args[0] === "install") {
+        const prefix = args[args.indexOf("--prefix") + 1];
+        stagedManifest = JSON.parse(fs.readFileSync(path.join(prefix, "package.json"), "utf8"));
+        const entrypoint = path.join(prefix, "node_modules", "paperclipai", "dist", "index.js");
+        fs.mkdirSync(path.dirname(entrypoint), { recursive: true });
+        fs.writeFileSync(entrypoint, "#!/usr/bin/env node\n");
+        return { stdout: "", stderr: "" };
+      }
+      if (file === process.execPath && args.at(-1) === "--version") return { stdout: `${version}\n`, stderr: "" };
+      throw new Error(`Unexpected command: ${file} ${args.join(" ")}`);
+    });
+
+    const paths = resolveInstallStorePaths();
+    const payload = await installNpmPayload(version, runCommand, paths);
+
+    expect(stagedManifest).toEqual({ name: "paperclip-install-payload", private: true, overrides: pin });
+    expect(JSON.parse(fs.readFileSync(path.join(payload.payloadPath, "package.json"), "utf8")).overrides).toEqual(pin);
   });
 
   it("refuses to remove the shared CLI while another instance service is installed", async () => {
